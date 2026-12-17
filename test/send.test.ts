@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { PublicKey, TransactionInstruction } from "@solana/web3.js";
 import {
 	anchorErrorContext,
 	buildComputeBudgetInstructions,
@@ -11,6 +12,7 @@ import {
 	SIM_BLOCKHASH_COMMITMENT,
 	SIM_RETRY_DELAY_MS,
 	SWAP_CU_MIN_LIMIT,
+	simulationInstructions,
 } from "../src/rebalance/send.ts";
 
 describe("computeUnitLimitWithBuffer", () => {
@@ -80,6 +82,24 @@ describe("buildComputeBudgetInstructions", () => {
 
 	test("rejects an out-of-range limit", () => {
 		expect(() => buildComputeBudgetInstructions(0, 0)).toThrow(SendError);
+	});
+});
+
+describe("simulationInstructions", () => {
+	test("simulates every budget instruction a paid final tx carries", () => {
+		// Regression: the sim lacked setComputeUnitPrice, so a clean-up leg
+		// (sim 1487, limit 1636) ran out of CU on-chain at 1637.
+		const base = [
+			new TransactionInstruction({ keys: [], programId: PublicKey.default }),
+		];
+		const sim = simulationInstructions(base);
+		const final = [...buildComputeBudgetInstructions(1636, 5000), ...base];
+		const budgetData = (ixs: TransactionInstruction[]) =>
+			ixs
+				.filter((ix) => ix.programId.toBase58() === COMPUTE_BUDGET_PROGRAM_ID)
+				.map((ix) => ix.data[0]);
+		expect(budgetData(sim)).toEqual(budgetData(final));
+		expect(sim.slice(-1)).toEqual(base);
 	});
 });
 

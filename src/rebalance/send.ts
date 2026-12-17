@@ -147,6 +147,17 @@ export function buildComputeBudgetInstructions(
 	return instructions;
 }
 
+// Simulate the same budget shape the final tx can carry. Each ComputeBudget
+// instruction costs CU, so a sim without the price instruction undercounts the
+// paid tx and a tiny leg's 10% buffer can't absorb it (seen: clean-up sim
+// 1487, limit 1636, on-chain ProgramFailedToComplete at 1637). The dummy price
+// only shapes the simulation; the real fee is set on the final tx.
+export function simulationInstructions(
+	base: TransactionInstruction[],
+): TransactionInstruction[] {
+	return [...buildComputeBudgetInstructions(SIMULATION_CU_LIMIT, 1), ...base];
+}
+
 export function stripComputeBudgetInstructions(
 	instructions: TransactionInstruction[],
 ): TransactionInstruction[] {
@@ -343,12 +354,7 @@ export const sendManualTransaction = Effect.fn("sendManualTransaction")(
 					const simBlockhash = (
 						await connection.getLatestBlockhash(SIM_BLOCKHASH_COMMITMENT)
 					).blockhash;
-					const simInstructions = [
-						ComputeBudgetProgram.setComputeUnitLimit({
-							units: SIMULATION_CU_LIMIT,
-						}),
-						...base,
-					];
+					const simInstructions = simulationInstructions(base);
 					const simTx = new VersionedTransaction(
 						new TransactionMessage({
 							payerKey: payer,

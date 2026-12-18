@@ -2,24 +2,27 @@ import {
 	buildJupiterSwapTransaction,
 	getLbPairState,
 	getOrCreateATAInstruction,
-	getTokenAccountBalance,
-	getTokenProgramFromMint,
 	unwrapSOLInstruction,
-	type ZapConfig,
 } from "@meteora-ag/zap-sdk";
 import { TOKEN_PROGRAM_ID } from "@solana/spl-token";
 import { PublicKey, Transaction } from "@solana/web3.js";
 import BN from "bn.js";
 import Decimal from "decimal.js";
-import { Effect, Ref } from "effect";
-import { AppSigner, RuntimeTunables, SolanaConnection } from "../services.ts";
-import { formatSig, nowStamp, shortAddr } from "../utils.ts";
+import { Effect } from "effect";
 import {
-	SWAP_CU_BUFFER_MULTIPLIER,
-	SWAP_CU_MIN_LIMIT,
-	sendManualTransaction,
-} from "./send.ts";
-import { ZapError } from "./zap.ts";
+	AppSigner,
+	type RuntimeTunables,
+	SolanaConnection,
+} from "../services.ts";
+import { formatSig, nowStamp, shortAddr } from "../utils.ts";
+import { SWAP_CU_BUFFER_MULTIPLIER, SWAP_CU_MIN_LIMIT } from "./send.ts";
+import {
+	readAtaBalance,
+	sendZapTx,
+	toZapError,
+	type ZapError,
+	zapConfigFor,
+} from "./zap.ts";
 
 export const WSOL_MINT = "So11111111111111111111111111111111111111112";
 
@@ -43,12 +46,6 @@ export interface ReaccumulateInput {
 // Jupiter routing account cap, same default the zap engine uses when the
 // caller does not pin one (rebalanceDlmmPosition defaults maxAccounts to 50).
 const SWEEP_JUPITER_MAX_ACCOUNTS = 50;
-
-function toZapError(error: unknown): ZapError {
-	return new ZapError({
-		message: error instanceof Error ? error.message : String(error),
-	});
-}
 
 // Each leg is capped by the claimed fee so principal is never touched.
 // Both wSOL sides share one ATA (unwrap closes it), so they merge.
@@ -122,66 +119,6 @@ export function feeValueInLamports(args: {
 	return null;
 }
 
-// ensureUserTokenAccounts runs earlier in the zap execute, so the ATA already exists.
-function readWalletBalance(
-	mint: PublicKey,
-): Effect.Effect<BN, ZapError, SolanaConnection | AppSigner> {
-	return Effect.gen(function* () {
-		const connection = yield* SolanaConnection;
-		const signer = yield* AppSigner;
-		const tokenProgram = yield* Effect.tryPromise({
-			try: () => getTokenProgramFromMint(connection, mint),
-			catch: toZapError,
-		});
-		const { ataPubkey } = yield* Effect.tryPromise({
-			try: () =>
-				getOrCreateATAInstruction(
-					connection,
-					mint,
-					signer.publicKey,
-					signer.publicKey,
-					false,
-					tokenProgram,
-				),
-			catch: toZapError,
-		});
-		const raw = yield* Effect.tryPromise({
-			try: () => getTokenAccountBalance(connection, ataPubkey),
-			catch: toZapError,
-		});
-		return yield* Effect.try({
-			try: () => new BN(raw),
-			catch: (error) => toZapError(error),
-		});
-	});
-}
-
-// Swap legs get the same CU floor as the zap swap leg; unwraps do not need it.
-function sendSweepTx(
-	tx: Transaction,
-	label: string,
-	cuMinLimit?: number,
-): Effect.Effect<
-	string,
-	ZapError,
-	SolanaConnection | AppSigner | RuntimeTunables
-> {
-	return Effect.gen(function* () {
-		const tunablesRef = yield* RuntimeTunables;
-		const tunables = yield* Ref.get(tunablesRef);
-		return yield* Effect.mapError(
-			sendManualTransaction({
-				tx,
-				label,
-				priorityLevel: tunables.priorityLevel,
-				cuBufferMultiplier: SWAP_CU_BUFFER_MULTIPLIER,
-				cuMinLimit,
-			}),
-			(error) => toZapError(error),
-		);
-	});
-}
-
 function executeSweepLeg(
 	leg: SweepLeg,
 	slippageBps: number,
@@ -204,18 +141,15 @@ function executeSweepLeg(
 				);
 				return null;
 			}
-			const signature = yield* sendSweepTx(
+			const signature = yield* sendZapTx(
 				new Transaction().add(unwrapIx),
 				`sweep-${tag}`,
+				SWAP_CU_BUFFER_MULTIPLIER,
 			);
 			console.log(
 				`[${nowStamp()}] Swept ${leg.amount.toString()} ${shortAddr(leg.mint)} to SOL (unwrap): ${formatSig(signature)}`,
 			);
 			return signature;
-		}
-		const swapConfig: ZapConfig = {};
-		if (jupiterApiKey) {
-			swapConfig.jupiterApiKey = jupiterApiKey;
 		}
 		const built = yield* Effect.catch(
 			Effect.tryPromise({
@@ -228,7 +162,7 @@ function executeSweepLeg(
 						SWEEP_JUPITER_MAX_ACCOUNTS,
 						slippageBps,
 						undefined,
-						swapConfig,
+						zapConfigFor(jupiterApiKey),
 					),
 				catch: toZapError,
 			}),
@@ -268,7 +202,12 @@ function executeSweepLeg(
 		if (unwrapIx) {
 			tx.add(unwrapIx);
 		}
-		const signature = yield* sendSweepTx(tx, `sweep-${tag}`, SWAP_CU_MIN_LIMIT);
+		const signature = yield* sendZapTx(
+			tx,
+			`sweep-${tag}`,
+			SWAP_CU_BUFFER_MULTIPLIER,
+			SWAP_CU_MIN_LIMIT,
+		);
 		console.log(
 			`[${nowStamp()}] Swept ${leg.amount.toString()} ${shortAddr(leg.mint)} to SOL (swap): ${formatSig(signature)}`,
 		);
@@ -304,8 +243,8 @@ export const executeReaccumulateToSol = Effect.fn("executeReaccumulateToSol")(
 			try: () => getLbPairState(connection, lbPair),
 			catch: toZapError,
 		});
-		const balX = yield* readWalletBalance(pairState.tokenXMint);
-		const balY = yield* readWalletBalance(pairState.tokenYMint);
+		const balX = yield* readAtaBalance(pairState.tokenXMint);
+		const balY = yield* readAtaBalance(pairState.tokenYMint);
 		const legs = planSweepLegs({
 			feeX: input.feeX,
 			feeY: input.feeY,

@@ -117,6 +117,10 @@ export function toZapError(error: unknown): ZapError {
 	});
 }
 
+export function zapConfigFor(jupiterApiKey: string | undefined): ZapConfig {
+	return jupiterApiKey ? { jupiterApiKey } : {};
+}
+
 // Same engine the Meteora UI uses: simulate the rebalance off-chain for the
 // new delta range, get the exact balancing swap, then build one
 // remove -> swap -> zap-in sequence for the existing position.
@@ -133,10 +137,7 @@ export const planZapRebalance = Effect.fn("planZapRebalance")(function* (
 		});
 	}
 	const connection = yield* SolanaConnection;
-	const zapConfig: ZapConfig = {};
-	if (input.jupiterApiKey) {
-		zapConfig.jupiterApiKey = input.jupiterApiKey;
-	}
+	const zapConfig = zapConfigFor(input.jupiterApiKey);
 	const zap = new Zap(connection, zapConfig);
 	const minDeltaId = -input.halfWidth;
 	const maxDeltaId = input.halfWidth;
@@ -163,12 +164,7 @@ export const planZapRebalance = Effect.fn("planZapRebalance")(function* (
 	} satisfies ZapPlan;
 });
 
-// The DLMM RebalanceLiquidity instruction requires both user token accounts
-// to already exist. A wallet that never held one side has no ATA for it, and
-// simulation fails with AccountNotInitialized (3012). The Meteora UI creates
-// the missing ATA first — do the same, using the SDK's own helper so
-// Token-2022 mints resolve to the right program.
-function sendZapTx(
+export function sendZapTx(
 	tx: Transaction,
 	label: string,
 	cuBufferMultiplier?: number,
@@ -176,7 +172,7 @@ function sendZapTx(
 ): Effect.Effect<
 	string,
 	ZapError,
-	SolanaConnection | AppSigner | AppConfig | RuntimeTunables
+	SolanaConnection | AppSigner | RuntimeTunables
 > {
 	return Effect.gen(function* () {
 		const tunablesRef = yield* RuntimeTunables;
@@ -194,6 +190,11 @@ function sendZapTx(
 	});
 }
 
+// The DLMM RebalanceLiquidity instruction requires both user token accounts
+// to already exist. A wallet that never held one side has no ATA for it, and
+// simulation fails with AccountNotInitialized (3012). The Meteora UI creates
+// the missing ATA first — do the same, using the SDK's own helper so
+// Token-2022 mints resolve to the right program.
 function ensureUserTokenAccounts(
 	lbPair: PublicKey,
 ): Effect.Effect<
@@ -308,7 +309,7 @@ function missingBinArrayTransaction(
 
 // Wallet balance of one side's ATA. ensureUserTokenAccounts runs earlier in
 // the same execute, so the ATA already exists and the helper's `ix` is null.
-function readAtaBalance(
+export function readAtaBalance(
 	mint: PublicKey,
 ): Effect.Effect<BN, ZapError, SolanaConnection | AppSigner> {
 	return Effect.gen(function* () {

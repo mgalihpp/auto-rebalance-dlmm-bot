@@ -9,19 +9,15 @@ import {
 import { tunablesFromConfig } from "./config.ts";
 import { loadPositionState } from "./rebalance/dlmm.ts";
 import { executeInRangeFeeClaim, feeClaimAction } from "./rebalance/fees.ts";
-import { rebalanceHalfRange, shouldRebalance } from "./rebalance/plan.ts";
 import {
-	feeValueInLamports,
-	planSweepLegs,
-	type ReaccumulateInput,
-} from "./rebalance/reaccumulate.ts";
-import {
-	type CompoundFeesInput,
-	describeZapSwap,
-	executeZapRebalance,
-	planZapRebalance,
-	type ZapPlan,
-} from "./rebalance/zap.ts";
+	feeFollowUps,
+	planRebalance,
+	printPreview,
+	rebalanceNotice,
+} from "./rebalance/flow.ts";
+import { shouldRebalance } from "./rebalance/plan.ts";
+import { feeValueInLamports } from "./rebalance/reaccumulate.ts";
+import { executeZapRebalance } from "./rebalance/zap.ts";
 import {
 	AppConfig,
 	makeAppLive,
@@ -79,90 +75,12 @@ import {
 	formatBinRange,
 	formatBn,
 	formatSig,
-	formatTokenAmount,
 	lamportsToSol,
 	nowStamp,
 	shortAddr,
 } from "./utils.ts";
 
 loadDotenv();
-
-function printPreview(
-	plan: ZapPlan,
-	snapshot: {
-		pool: string;
-		position: string;
-		activeBinId: number;
-		lowerBinId: number;
-		upperBinId: number;
-		tokenXMint: string;
-		tokenYMint: string;
-	},
-	compound: CompoundFeesInput,
-	reaccumulate: ReaccumulateInput,
-) {
-	const result = plan.estimate.result;
-	console.log(`[${nowStamp()}] === DLMM auto-rebalance preview (zap) ===`);
-	console.log(`[${nowStamp()}] Pool:            ${snapshot.pool}`);
-	console.log(`[${nowStamp()}] Position:        ${snapshot.position}`);
-	console.log(`[${nowStamp()}] Active bin:      ${snapshot.activeBinId}`);
-	console.log(
-		`[${nowStamp()}] Current range:   ${formatBinRange(snapshot.lowerBinId, snapshot.upperBinId)}`,
-	);
-	console.log(
-		`[${nowStamp()}] New range:       ${formatBinRange(snapshot.activeBinId + plan.minDeltaId, snapshot.activeBinId + plan.maxDeltaId)} ` +
-			`(active ${snapshot.activeBinId} delta ${plan.minDeltaId}..${plan.maxDeltaId})`,
-	);
-	console.log(
-		`[${nowStamp()}] Rebalanced:      X=${formatBn(result.postSwapX)} Y=${formatBn(result.postSwapY)}`,
-	);
-	console.log(
-		`[${nowStamp()}] Swaps required:  ${describeZapSwap(plan.estimate)}`,
-	);
-	console.log(`[${nowStamp()}] Slippage:        ${plan.slippageBps} bps`);
-	if (!compound.enabled) {
-		console.log(
-			`[${nowStamp()}] Compound fees:  disabled — claimed fees stay in the wallet`,
-		);
-	} else if (!compound.feeX.isZero() || !compound.feeY.isZero()) {
-		console.log(
-			`[${nowStamp()}] Compound fees:  enabled — top-up X=${formatBn(compound.feeX)} Y=${formatBn(compound.feeY)} after zap (capped by wallet balance)`,
-		);
-	} else {
-		console.log(
-			`[${nowStamp()}] Compound fees:  enabled — no claimable fees to top up`,
-		);
-	}
-	if (!reaccumulate.enabled) {
-		console.log(`[${nowStamp()}] Reaccumulate to SOL: disabled`);
-	} else if (!reaccumulate.feeX.isZero() || !reaccumulate.feeY.isZero()) {
-		// Preview has no wallet balance yet; execution re-caps by real balance.
-		const legs = planSweepLegs({
-			feeX: reaccumulate.feeX,
-			feeY: reaccumulate.feeY,
-			balX: reaccumulate.feeX,
-			balY: reaccumulate.feeY,
-			mintX: snapshot.tokenXMint,
-			mintY: snapshot.tokenYMint,
-		});
-		const detail =
-			legs === null
-				? "no sweepable fees"
-				: legs
-						.map(
-							(leg) =>
-								`${leg.kind} ${formatBn(leg.amount)} ${shortAddr(leg.mint)}`,
-						)
-						.join(", ");
-		console.log(
-			`[${nowStamp()}] Reaccumulate to SOL: enabled — ${detail} after zap (capped by wallet balance)`,
-		);
-	} else {
-		console.log(
-			`[${nowStamp()}] Reaccumulate to SOL: enabled — no claimable fees to sweep`,
-		);
-	}
-}
 
 const activityLog = makeActivityLog(ACTIVITY_FILE);
 
@@ -323,23 +241,7 @@ function runIteration() {
 				dlmm: state.dlmm,
 				position: state.position,
 				action,
-				compound: {
-					enabled: tunables.compoundFees,
-					poolAddress: tunables.poolAddress,
-					positionAddress: snapshot.position,
-					feeX: snapshot.feeX,
-					feeY: snapshot.feeY,
-					strategy: tunables.strategy,
-					slippageBps: tunables.slippageBps,
-				},
-				reaccumulate: {
-					enabled: tunables.reaccumulateFeesToSol,
-					poolAddress: tunables.poolAddress,
-					feeX: snapshot.feeX,
-					feeY: snapshot.feeY,
-					slippageBps: tunables.slippageBps,
-					jupiterApiKey: config.jupiterApiKey,
-				},
+				...feeFollowUps(snapshot, tunables, config.jupiterApiKey),
 			});
 			// Caught here, not in the main loop, so the alert names the fee claim.
 			const claimed = yield* Effect.catch(claim, (error) =>
@@ -367,73 +269,12 @@ function runIteration() {
 			return;
 		}
 
-		const halfWidth = rebalanceHalfRange(
-			tunables.rebalanceRange,
-			snapshot.lowerBinId,
-			snapshot.upperBinId,
-		);
-		const plan = yield* planZapRebalance({
-			poolAddress: tunables.poolAddress,
-			positionAddress: snapshot.position,
-			strategy: tunables.strategy,
-			slippageBps: tunables.slippageBps,
-			halfWidth,
-			jupiterApiKey: config.jupiterApiKey,
-		});
-		const compound: CompoundFeesInput = {
-			enabled: tunables.compoundFees,
-			poolAddress: tunables.poolAddress,
-			positionAddress: snapshot.position,
-			feeX: snapshot.feeX,
-			feeY: snapshot.feeY,
-			strategy: tunables.strategy,
-			slippageBps: tunables.slippageBps,
-		};
-		const reaccumulate: ReaccumulateInput = {
-			enabled: tunables.reaccumulateFeesToSol,
-			poolAddress: tunables.poolAddress,
-			feeX: snapshot.feeX,
-			feeY: snapshot.feeY,
-			slippageBps: tunables.slippageBps,
-			jupiterApiKey: config.jupiterApiKey,
-		};
-		printPreview(
-			plan,
-			{
-				pool: snapshot.pool,
-				position: snapshot.position,
-				activeBinId: snapshot.activeBinId,
-				lowerBinId: snapshot.lowerBinId,
-				upperBinId: snapshot.upperBinId,
-				tokenXMint: snapshot.tokenXMint,
-				tokenYMint: snapshot.tokenYMint,
-			},
-			compound,
-			reaccumulate,
-		);
+		const plan = yield* planRebalance(snapshot, tunables, config.jupiterApiKey);
+		const followUps = feeFollowUps(snapshot, tunables, config.jupiterApiKey);
+		printPreview(plan, snapshot, followUps);
 		yield* notify({
 			kind: "rebalanceNeeded",
-			pool: snapshot.pool,
-			position: snapshot.position,
-			pair: pairOf(snapshot),
-			activeBinId: snapshot.activeBinId,
-			lowerBinId: snapshot.lowerBinId,
-			upperBinId: snapshot.upperBinId,
-			newLowerBinId: snapshot.activeBinId + plan.minDeltaId,
-			newUpperBinId: snapshot.activeBinId + plan.maxDeltaId,
-			amountXDisplay: formatTokenAmount(
-				plan.estimate.result.postSwapX,
-				snapshot.tokenXDecimals,
-				snapshot.tokenXSymbol,
-			),
-			amountYDisplay: formatTokenAmount(
-				plan.estimate.result.postSwapY,
-				snapshot.tokenYDecimals,
-				snapshot.tokenYSymbol,
-			),
-			slippageBps: plan.slippageBps,
-			dryRun: config.dryRun,
-			swapsDisplay: describeZapSwap(plan.estimate),
+			...rebalanceNotice(snapshot, plan, config.dryRun),
 		});
 
 		if (config.dryRun) {
@@ -441,7 +282,7 @@ function runIteration() {
 			return;
 		}
 
-		const done = yield* executeZapRebalance({ plan, compound, reaccumulate });
+		const done = yield* executeZapRebalance({ plan, ...followUps });
 		console.log(
 			`[${nowStamp()}] Rebalanced via zap position ${snapshot.position}: ${formatSig(done.signature)}`,
 		);
@@ -656,42 +497,14 @@ function handleBotCommand(command: BotCommand) {
 					yield* replyText(formatInRangeReply(snapshot));
 					return;
 				}
-				const halfWidth = rebalanceHalfRange(
-					tunables.rebalanceRange,
-					snapshot.lowerBinId,
-					snapshot.upperBinId,
+				const plan = yield* planRebalance(
+					snapshot,
+					tunables,
+					config.jupiterApiKey,
 				);
-				const plan = yield* planZapRebalance({
-					poolAddress: tunables.poolAddress,
-					positionAddress: snapshot.position,
-					strategy: tunables.strategy,
-					slippageBps: tunables.slippageBps,
-					halfWidth,
-					jupiterApiKey: config.jupiterApiKey,
-				});
 				const previewInput = {
 					preview: true,
-					pool: snapshot.pool,
-					position: snapshot.position,
-					pair: pairOf(snapshot),
-					activeBinId: snapshot.activeBinId,
-					lowerBinId: snapshot.lowerBinId,
-					upperBinId: snapshot.upperBinId,
-					newLowerBinId: snapshot.activeBinId + plan.minDeltaId,
-					newUpperBinId: snapshot.activeBinId + plan.maxDeltaId,
-					amountXDisplay: formatTokenAmount(
-						plan.estimate.result.postSwapX,
-						snapshot.tokenXDecimals,
-						snapshot.tokenXSymbol,
-					),
-					amountYDisplay: formatTokenAmount(
-						plan.estimate.result.postSwapY,
-						snapshot.tokenYDecimals,
-						snapshot.tokenYSymbol,
-					),
-					slippageBps: plan.slippageBps,
-					dryRun: config.dryRun,
-					swapsDisplay: describeZapSwap(plan.estimate),
+					...rebalanceNotice(snapshot, plan, config.dryRun),
 				};
 				if (!command.confirmed) {
 					yield* replyText(
@@ -797,51 +610,14 @@ function drainPendingConfirm() {
 				yield* replyText(formatInRangeReply(snapshot));
 				return;
 			}
-			const halfWidth = rebalanceHalfRange(
-				tunables.rebalanceRange,
-				snapshot.lowerBinId,
-				snapshot.upperBinId,
+			const plan = yield* planRebalance(
+				snapshot,
+				tunables,
+				config.jupiterApiKey,
 			);
-			const plan = yield* planZapRebalance({
-				poolAddress: tunables.poolAddress,
-				positionAddress: snapshot.position,
-				strategy: tunables.strategy,
-				slippageBps: tunables.slippageBps,
-				halfWidth,
-				jupiterApiKey: config.jupiterApiKey,
-			});
-			const compound: CompoundFeesInput = {
-				enabled: tunables.compoundFees,
-				poolAddress: tunables.poolAddress,
-				positionAddress: snapshot.position,
-				feeX: snapshot.feeX,
-				feeY: snapshot.feeY,
-				strategy: tunables.strategy,
-				slippageBps: tunables.slippageBps,
-			};
-			const reaccumulate: ReaccumulateInput = {
-				enabled: tunables.reaccumulateFeesToSol,
-				poolAddress: tunables.poolAddress,
-				feeX: snapshot.feeX,
-				feeY: snapshot.feeY,
-				slippageBps: tunables.slippageBps,
-				jupiterApiKey: config.jupiterApiKey,
-			};
-			printPreview(
-				plan,
-				{
-					pool: snapshot.pool,
-					position: snapshot.position,
-					activeBinId: snapshot.activeBinId,
-					lowerBinId: snapshot.lowerBinId,
-					upperBinId: snapshot.upperBinId,
-					tokenXMint: snapshot.tokenXMint,
-					tokenYMint: snapshot.tokenYMint,
-				},
-				compound,
-				reaccumulate,
-			);
-			const done = yield* executeZapRebalance({ plan, compound, reaccumulate });
+			const followUps = feeFollowUps(snapshot, tunables, config.jupiterApiKey);
+			printPreview(plan, snapshot, followUps);
+			const done = yield* executeZapRebalance({ plan, ...followUps });
 			console.log(
 				`[${nowStamp()}] Rebalanced via chat command position ${snapshot.position}: ${formatSig(done.signature)}`,
 			);

@@ -8,17 +8,9 @@
 import { config as loadDotenv } from "dotenv";
 import { Effect } from "effect";
 import { loadPositionState } from "../src/rebalance/dlmm.ts";
+import { feeFollowUps, printPreview } from "../src/rebalance/flow.ts";
 import { originalHalfRange } from "../src/rebalance/plan.ts";
-import {
-	planSweepLegs,
-	type ReaccumulateInput,
-} from "../src/rebalance/reaccumulate.ts";
-import {
-	type CompoundFeesInput,
-	describeZapSwap,
-	executeZapRebalance,
-	planZapRebalance,
-} from "../src/rebalance/zap.ts";
+import { executeZapRebalance, planZapRebalance } from "../src/rebalance/zap.ts";
 import { AppConfig, makeAppLive } from "../src/services.ts";
 import { formatBinRange, formatSig, nowStamp } from "../src/utils.ts";
 
@@ -59,66 +51,10 @@ const main = Effect.gen(function* () {
 		halfWidth,
 		jupiterApiKey: botConfig.jupiterApiKey,
 	});
-	const result = plan.estimate.result;
-	console.log(
-		`[${nowStamp()}] Swap: ${describeZapSwap(plan.estimate)} -> post-swap balances ` +
-			`X=${result.postSwapX.toString()} Y=${result.postSwapY.toString()}`,
-	);
-	const compound: CompoundFeesInput = {
-		enabled: botConfig.compoundFees,
-		poolAddress: botConfig.poolAddress,
-		positionAddress: snapshot.position,
-		feeX: snapshot.feeX,
-		feeY: snapshot.feeY,
-		strategy: botConfig.strategy,
-		slippageBps: botConfig.slippageBps,
-	};
-	if (!compound.enabled) {
-		console.log(
-			`[${nowStamp()}] Compound fees: disabled — claimed fees stay in the wallet`,
-		);
-	} else if (!compound.feeX.isZero() || !compound.feeY.isZero()) {
-		console.log(
-			`[${nowStamp()}] Compound fees: enabled — top-up X=${compound.feeX.toString()} Y=${compound.feeY.toString()} after zap (capped by wallet balance)`,
-		);
-	} else {
-		console.log(
-			`[${nowStamp()}] Compound fees: enabled — no claimable fees to top up`,
-		);
-	}
-	const reaccumulate: ReaccumulateInput = {
-		enabled: botConfig.reaccumulateFeesToSol,
-		poolAddress: botConfig.poolAddress,
-		feeX: snapshot.feeX,
-		feeY: snapshot.feeY,
-		slippageBps: botConfig.slippageBps,
-		jupiterApiKey: botConfig.jupiterApiKey,
-	};
-	if (!reaccumulate.enabled) {
-		console.log(`[${nowStamp()}] Reaccumulate to SOL: disabled`);
-	} else if (!reaccumulate.feeX.isZero() || !reaccumulate.feeY.isZero()) {
-		const legs = planSweepLegs({
-			feeX: reaccumulate.feeX,
-			feeY: reaccumulate.feeY,
-			balX: reaccumulate.feeX,
-			balY: reaccumulate.feeY,
-			mintX: snapshot.tokenXMint,
-			mintY: snapshot.tokenYMint,
-		});
-		const detail =
-			legs === null
-				? "no sweepable fees"
-				: legs.map((leg) => `${leg.kind} ${leg.amount.toString()}`).join(", ");
-		console.log(
-			`[${nowStamp()}] Reaccumulate to SOL: enabled — ${detail} after zap (capped by wallet balance)`,
-		);
-	} else {
-		console.log(
-			`[${nowStamp()}] Reaccumulate to SOL: enabled — no claimable fees to sweep`,
-		);
-	}
+	const followUps = feeFollowUps(snapshot, botConfig, botConfig.jupiterApiKey);
+	printPreview(plan, snapshot, followUps);
 
-	const done = yield* executeZapRebalance({ plan, compound, reaccumulate });
+	const done = yield* executeZapRebalance({ plan, ...followUps });
 	console.log(
 		`[${nowStamp()}] Rebalanced via zap position ${snapshot.position}: ${formatSig(done.signature)}`,
 	);

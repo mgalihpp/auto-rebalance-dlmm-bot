@@ -9,7 +9,10 @@ import { config as loadDotenv } from "dotenv";
 import { Effect } from "effect";
 import { loadPositionState } from "../src/rebalance/dlmm.ts";
 import { feeFollowUps, printPreview } from "../src/rebalance/flow.ts";
-import { originalHalfRange } from "../src/rebalance/plan.ts";
+import {
+	favorXForRebalance,
+	originalHalfRange,
+} from "../src/rebalance/plan.ts";
 import { executeZapRebalance, planZapRebalance } from "../src/rebalance/zap.ts";
 import { AppConfig, makeAppLive } from "../src/services.ts";
 import { formatBinRange, formatSig, nowStamp } from "../src/utils.ts";
@@ -47,6 +50,10 @@ const main = Effect.gen(function* () {
 		poolAddress: botConfig.poolAddress,
 		positionAddress: snapshot.position,
 		strategy: botConfig.strategy,
+		favorXInActiveId: favorXForRebalance(
+			snapshot.activeBinId,
+			snapshot.upperBinId,
+		),
 		slippageBps: botConfig.slippageBps,
 		halfWidth,
 		jupiterApiKey: botConfig.jupiterApiKey,

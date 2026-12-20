@@ -50,6 +50,7 @@ export interface ZapPlanInput {
 	strategy: StrategyKind;
 	slippageBps: number;
 	halfWidth: number;
+	favorXInActiveId: boolean;
 	jupiterApiKey?: string;
 }
 
@@ -59,6 +60,7 @@ export interface ZapPlan {
 	minDeltaId: number;
 	maxDeltaId: number;
 	slippageBps: number;
+	favorXInActiveId: boolean;
 }
 
 export interface ZapExecuteInput {
@@ -161,6 +163,7 @@ export const planZapRebalance = Effect.fn("planZapRebalance")(function* (
 		minDeltaId,
 		maxDeltaId,
 		slippageBps: input.slippageBps,
+		favorXInActiveId: input.favorXInActiveId,
 	} satisfies ZapPlan;
 });
 
@@ -445,7 +448,7 @@ export const executeZapRebalance = Effect.fn("executeZapRebalance")(function* (
 			zap.rebalanceDlmmPosition({
 				user: signer.publicKey,
 				liquiditySlippageBps: input.plan.slippageBps,
-				favorXInActiveId: false,
+				favorXInActiveId: input.plan.favorXInActiveId,
 				directSwapEstimate: estimate.result,
 				...estimate.context,
 			}),

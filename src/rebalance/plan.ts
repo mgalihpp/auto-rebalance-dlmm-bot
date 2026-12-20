@@ -25,3 +25,10 @@ export function shouldRebalance(
 ): boolean {
 	return activeBinId < lowerBinId || activeBinId > upperBinId;
 }
+
+export function favorXForRebalance(
+	activeBinId: number,
+	upperBinId: number,
+): boolean {
+	return activeBinId > upperBinId;
+}

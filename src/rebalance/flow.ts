@@ -7,7 +7,7 @@ import {
 	nowStamp,
 	shortAddr,
 } from "../utils.ts";
-import { rebalanceHalfRange } from "./plan.ts";
+import { favorXForRebalance, rebalanceHalfRange } from "./plan.ts";
 import { planSweepLegs, type ReaccumulateInput } from "./reaccumulate.ts";
 import type { PositionSnapshot } from "./types.ts";
 import {
@@ -67,6 +67,10 @@ export function planRebalance(
 		poolAddress: tunables.poolAddress,
 		positionAddress: snapshot.position,
 		strategy: tunables.strategy,
+		favorXInActiveId: favorXForRebalance(
+			snapshot.activeBinId,
+			snapshot.upperBinId,
+		),
 		slippageBps: tunables.slippageBps,
 		halfWidth: rebalanceHalfRange(
 			tunables.rebalanceRange,

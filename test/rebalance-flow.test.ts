@@ -12,6 +12,7 @@ const snapshot: PositionSnapshot = {
 	owner: "Owner111",
 	activeBinId: 120,
 	activeBinPrice: "1",
+	binStep: 25,
 	lowerBinId: 90,
 	upperBinId: 110,
 	amountX: new BN(0),

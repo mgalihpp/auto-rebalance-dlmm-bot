@@ -1,3 +1,5 @@
+import { StrategyType } from "@meteora-ag/dlmm";
+import Decimal from "decimal.js";
 import type { Tunables } from "../config.ts";
 import { pairOf, type TelegramEvent } from "../telegram/notify.ts";
 import {
@@ -10,6 +12,7 @@ import {
 import { rebalanceHalfRange } from "./plan.ts";
 import { planSweepLegs, type ReaccumulateInput } from "./reaccumulate.ts";
 import type { PositionSnapshot } from "./types.ts";
+import { projectSpotBins } from "./uniform.ts";
 import {
 	type CompoundFeesInput,
 	describeZapSwap,
@@ -133,6 +136,20 @@ export function printPreview(
 	console.log(
 		`[${nowStamp()}] Rebalanced:      X=${formatBn(result.postSwapX)} Y=${formatBn(result.postSwapY)}`,
 	);
+	if (plan.estimate.context.strategy === StrategyType.Spot) {
+		const bins = projectSpotBins({
+			activeId: snapshot.activeBinId,
+			binStep: snapshot.binStep,
+			minDelta: plan.minDeltaId,
+			maxDelta: plan.maxDeltaId,
+			amountX: result.postSwapX,
+			amountY: result.postSwapY,
+		});
+		const values = bins.map((bin) => bin.value);
+		console.log(
+			`[${nowStamp()}] Estimated bin value (raw Y): min=${Decimal.min(...values).toFixed(0)} max=${Decimal.max(...values).toFixed(0)}`,
+		);
+	}
 	console.log(
 		`[${nowStamp()}] Swaps required:  ${describeZapSwap(plan.estimate)}`,
 	);

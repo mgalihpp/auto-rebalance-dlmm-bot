@@ -10,6 +10,7 @@ export interface PositionSnapshot {
 	activeBinId: number;
 	// Y lamports per 1 X lamport at the active bin (DLMM BinLiquidity.price).
 	activeBinPrice: string;
+	binStep: number;
 	lowerBinId: number;
 	upperBinId: number;
 	amountX: BN;

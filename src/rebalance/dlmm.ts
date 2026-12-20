@@ -117,6 +117,7 @@ export const loadPositionState = Effect.fn("loadPositionState")(function* (
 		owner: owner.toBase58(),
 		activeBinId: activeBin.binId,
 		activeBinPrice: activeBin.price,
+		binStep: dlmm.lbPair.binStep,
 		lowerBinId: data.lowerBinId,
 		upperBinId: data.upperBinId,
 		amountX: new BN(data.totalXAmount),

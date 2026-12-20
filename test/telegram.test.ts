@@ -309,6 +309,7 @@ describe("status and preview replies", () => {
 		owner: POSITION,
 		activeBinId: 1000,
 		activeBinPrice: "1",
+		binStep: 25,
 		lowerBinId: 966,
 		upperBinId: 1034,
 		amountX: new BN("1500000000"),

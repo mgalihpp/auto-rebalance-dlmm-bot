@@ -283,7 +283,7 @@ export function parseStrategyValue(
 			}),
 		);
 	}
-	return parseStrategyVar("STRATEGY", trimmed, "Curve");
+	return parseStrategyVar("STRATEGY", trimmed, "Spot");
 }
 
 export function parseRebalanceRangeValue(
@@ -463,7 +463,7 @@ export function loadConfig(
 		const strategy = yield* parseStrategyVar(
 			"STRATEGY",
 			optional("STRATEGY", env),
-			"Curve",
+			"Spot",
 		);
 		const rebalanceRange = yield* parseRebalanceRangeValue(
 			optional("REBALANCE_RANGE", env) ?? "same",
